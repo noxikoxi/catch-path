@@ -1,0 +1,295 @@
+#include "config.h"
+#include "mcts.h"
+#include "transposition_table_mcts.h"
+#include "search_common.h"
+#include "node_pool.h"
+
+namespace mcts {
+    // Node Pool
+    NodePool pool_A(config::MAX_NODES);
+    NodePool pool_B(config::MAX_NODES);
+    NodePool* current_pool = &pool_A;
+    NodePool* next_pool = &pool_B;
+
+    // Reduction of parent q when selecting children
+    constexpr float fpu_reduction = 0.4f;
+
+    // Discount value, [non_terminal_node, terminal_nodes]
+    constexpr float discounts[] = {0.001f, 0.005f};
+
+    // Global state for tree reuse
+    int32_t root_idx = -1;
+
+    int32_t get_most_visited_node_idx(const int32_t root_node_idx) {
+        if (root_node_idx < 0 || root_node_idx >= static_cast<int32_t>(current_pool->current_size)) {
+            return -1;
+        }
+
+        const auto& root = current_pool->get_node(root_node_idx);
+
+        if (root.num_children == 0) {
+            return -1;
+        }
+
+        int32_t best_child_idx = -1;
+        U32 max_visits = 0;
+
+        for (U16 i = 0; i < root.num_children; ++i) {
+            const int32_t child_idx = root.first_child_idx + i;
+            const Node& child = current_pool->get_node(child_idx);
+
+            if (best_child_idx == -1 || child.visits > max_visits) {
+                max_visits = child.visits;
+                best_child_idx = child_idx;
+            }
+        }
+
+        return best_child_idx;
+    }
+
+    int32_t select_best_child(const int32_t parent_idx, const float c_puct) {
+        const auto& parent = current_pool->get_node(parent_idx);
+
+        // low visit count, high probability of a move being good, high position value
+        float best_score = -std::numeric_limits<float>::infinity();
+        int32_t best_child_idx = -1;
+
+        const float sqrt_n_parent = std::sqrt(static_cast<float>(parent.visits));
+        const auto parent_q = parent.get_q();
+
+        for (U16 i = 0; i < parent.num_children; ++i) {
+            const int32_t child_idx = parent.first_child_idx + i;
+            const auto& child = current_pool->get_node(child_idx);
+
+            // Average position value, perspective for opponent, FPU (first play urgency)
+            const float q_perspective = (child.visits > 0) ? -child.get_q() : parent_q - fpu_reduction;
+
+            // Curiosity (to explore unvisited nodes)
+            const float u_value = c_puct * child.net_p * (sqrt_n_parent / (child.visits + 1.0f));
+
+            if (const float score = q_perspective + u_value; score > best_score) {
+                best_score = score;
+                best_child_idx = child_idx;
+            }
+        }
+        return best_child_idx;
+    }
+
+    // [pv_string, length]
+    std::pair<std::string, int> get_pv_string(const int32_t node_idx) {
+        std::string pv;
+        int len = 0;
+        int32_t current_idx = node_idx;
+
+        while (current_idx != -1) {
+            const int32_t best_child_idx = get_most_visited_node_idx(current_idx);
+            if (best_child_idx != -1 && current_pool->get_node(best_child_idx).visits > 0) {
+                pv += moves::to_string(current_pool->get_node(best_child_idx).move, true) + " ";
+                current_idx = best_child_idx;
+                ++len;
+            } else {
+                break;
+            }
+        }
+        return {pv, len};
+    }
+
+    // PUCT (Predictor + Upper Confidence Bound tree search)
+    moves::Move mcts_search(const Board &board, [[maybe_unused]] const int max_depth, const int max_time_ms, const moves::Move last_move) {
+        search::nodes = 0;
+        search::max_seldepth = 0;
+        int cache_hits = 0;
+        const auto start_time = std::chrono::steady_clock::now();
+
+        auto& net = nn::ChessNet::instance;
+
+        // Tree reuse
+        if (root_idx == -1 || last_move == 0) {
+            current_pool->clear();
+            root_idx = current_pool->claim_nodes(1);
+            auto& root = current_pool->get_node(root_idx);
+            root = Node();
+            root.value_sum = 1.0f;
+            root.net_p = 1.0f;
+        }else {
+            int32_t new_root_old_idx = -1;
+            const auto& old_root = current_pool->get_node(root_idx);
+            // Search for the last_move in root children
+            for (U16 i = 0; i < old_root.num_children; ++i) {
+                const int32_t child_idx = old_root.first_child_idx + i;
+                if (current_pool->get_node(child_idx).move == last_move) {
+                    new_root_old_idx = child_idx;
+                    break;
+                }
+            }
+            if (new_root_old_idx != -1) {
+                // Move found, prepare second node pool
+                next_pool->clear();
+                // Root allocate
+                const auto new_root_idx = next_pool->claim_nodes(1);
+
+                // Copy used move tree
+                copy_subtree(new_root_old_idx, *current_pool, new_root_idx, *next_pool);
+
+                next_pool->get_node(new_root_idx).parent_idx = -1;
+
+                // Swap pools and update global root
+                std::swap(current_pool, next_pool);
+                root_idx = new_root_idx;
+            } else {
+                // Last move not found in tree
+                current_pool->clear();
+                root_idx = current_pool->claim_nodes(1);
+                auto& root = current_pool->get_node(root_idx);
+                root = Node();
+                root.value_sum = 1.0f;
+                root.net_p = 1.0f;
+            }
+        }
+
+        while (!search::stop_search && std::chrono::duration_cast<std::chrono::milliseconds>(
+               std::chrono::steady_clock::now() - start_time).count() < max_time_ms) {
+            int eval_count = 0;
+
+            for (size_t b = 0; b < batch_size; ++b) {
+                int32_t node_idx = root_idx;
+                leaf_boards[b] = board;
+                leaf_depths[b] = 0;
+
+                // Selection
+                while (current_pool->get_node(node_idx).num_children > 0) {
+                    node_idx = select_best_child(node_idx, cpuct_lut[std::min(leaf_depths[b], max_cput_d)]);
+                    leaf_boards[b].make_move(current_pool->nodes[node_idx].move);
+                    ++leaf_depths[b];
+                }
+
+                leaf_nodes_idx[b] = node_idx;
+                auto& node = current_pool->get_node(node_idx);
+
+                if (node.is_terminal) {
+                    from_cache[b] = true; // Imitate cache so it won't be sent to nn
+                    predictions[b].value = node.terminal_value;
+                    predictions[b].n_moves = 0;
+                    continue;
+                }
+
+                // Draws dependent on game history
+                if (leaf_boards[b].is_repetition(2) || leaf_boards[b].is_fifty_moves()) {
+                    node.is_terminal = true;
+                    node.terminal_value = 0.0f;
+                    node.num_children = 0;
+
+                    from_cache[b] = true;
+                    predictions[b].value = 0.0f;
+                    predictions[b].n_moves = 0;
+                    continue;
+                }
+
+                // Check if position is in cache
+                if (tt::table.get(leaf_boards[b].hash(), predictions[b])) {
+                    // Data is now safely copied from TT into current prediction
+                    from_cache[b] = true;
+                    ++cache_hits;
+                }else {
+                    from_cache[b] = false;
+                    boards_to_eval[eval_count++] = &leaf_boards[b];
+
+                    // Virtual loss - used so next iterations would choose other node
+                    node.visits += 1;
+                    node.value_sum -= 1.0f;
+                }
+            }
+            // Batch evaluation
+            if (eval_count > 0) {
+                const auto& batch_results = net->predict_batch(boards_to_eval, eval_count);
+                int result_idx = 0;
+                for (size_t b = 0; b < batch_size; ++b) {
+                    if (!from_cache[b]) {
+                        predictions[b] = batch_results[result_idx++];
+                        tt::table.store(leaf_boards[b].hash(), predictions[b]);
+                    }
+                }
+            }
+
+            // Expand + Backpropagation
+            for (size_t b = 0; b < batch_size; ++b) {
+                auto& node = current_pool->get_node(leaf_nodes_idx[b]);
+                const auto& pred = predictions[b];
+
+                // Remove Virtual Loss
+                if (!from_cache[b]) {
+                    node.visits -= 1;
+                    node.value_sum += 1.0f;
+                }
+
+                if (pred.n_moves == 0 && !node.is_terminal) {
+                    node.is_terminal = true;
+                    node.terminal_value = pred.value;
+                }
+
+                // Expand only if another leaf didn't do this in batch and node is not terminal
+                if (!node.is_terminal && node.num_children == 0 && pred.n_moves > 0) {
+                    const int32_t children_start_idx = current_pool->claim_nodes(pred.n_moves);
+                    // If not enough memory to expand tree, return best possible move
+                    if (children_start_idx == -1) {
+                        search::stop_search=true;
+                    }else {
+                        node.first_child_idx = children_start_idx;
+                        node.num_children = pred.n_moves;
+
+                        for (size_t i = 0; i < pred.n_moves; ++i) {
+                            auto& [move, prob] = pred.legal_policy[i];
+                            Node& child = current_pool->nodes[children_start_idx + i];
+
+                            child = Node();
+
+                            child.parent_idx = leaf_nodes_idx[b];
+                            child.move = move;
+                            child.net_p = prob;
+                        }
+                    }
+                }
+
+                if (leaf_depths[b] > search::max_seldepth)
+                    search::max_seldepth = leaf_depths[b];
+
+                // Backprop
+                float value = node.is_terminal ? node.terminal_value : pred.value;
+                value *= std::max(0.0f, 1.0f - static_cast<float>(leaf_depths[b]) * discounts[node.is_terminal]);
+                int32_t curr_idx = leaf_nodes_idx[b];
+                while (curr_idx != -1) {
+                    Node& n = current_pool->get_node(curr_idx);
+                    ++n.visits;
+                    n.value_sum += value;
+                    value = -value; // Opponent perspective
+                    curr_idx = n.parent_idx;
+                }
+            }
+
+            search::nodes += batch_size;
+        }
+
+        const auto& best_move_node = current_pool->get_node(get_most_visited_node_idx(root_idx));
+
+        if (config::verbose) {
+            const U64 nps = search::nodes * 1000 / max_time_ms;
+            const auto [pv, pv_len] = get_pv_string(root_idx);
+            std::cout << "info depth " << pv_len << " " <<
+                "seldepth " << search::max_seldepth;
+            std::cout << " nodes " << search::nodes << " nps " << nps;
+            std::cout << " score cp " << static_cast<int>(best_move_node.get_q() * -100);
+            std::cout << " pv " << pv << std::endl;
+
+            std::cout << "info string cache_hit " << cache_hits
+                << " hit_rate " << (cache_hits * 100 / search::nodes) << "%" << std::endl;
+
+            if (config::debug) {
+                nn::Prediction prediction;
+                tt::table.get(board.hash(), prediction);
+                std::cout << prediction << std::endl;
+            }
+        }
+
+        return best_move_node.move;
+    }
+}
