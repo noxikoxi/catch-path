@@ -1,0 +1,82 @@
+load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library")
+load("@rules_python//python:py_binary.bzl", "py_binary")
+load("@rules_python//python:py_library.bzl", "py_library")
+
+package(default_visibility = ["//visibility:public"])
+
+py_library(
+    name = "encoder",
+    srcs = ["encoder.py"],
+    deps = [
+        "@pypi//numpy",
+    ],
+)
+
+py_binary(
+    name = "dataloader",
+    srcs = ["dataloader.py"],
+    deps = [
+        "@pypi//chess",
+        "@pypi//numpy",
+        "@pypi//torch",
+    ],
+)
+
+py_binary(
+    name = "nn",
+    srcs = ["nn.py"],
+    main = "nn.py",
+    deps = [
+        ":dataloader",
+        ":encoder",
+        "@pypi//matplotlib",
+        "@pypi//numpy",
+        "@pypi//pandas",
+        "@pypi//torchsummary",
+        "@pypi//tqdm",
+    ],
+)
+
+py_binary(
+    name = "pgn_parser",
+    srcs = ["pgn_parser.py"],
+    main = "pgn_parser.py",
+    deps = [
+        ":encoder",
+        "@pypi//chess",
+    ],
+)
+
+py_binary(
+    name = "pgn_filter",
+    srcs = ["pgn_filter.py"],
+    main = "pgn_filter.py",
+    deps = [
+        "@pypi//chess",
+    ],
+)
+
+cc_library(
+    name = "nn_lib",
+    srcs = [
+        "io.cpp",
+        "mcts.cpp",
+        "nn.cpp",
+        "node_pool.cpp",
+        "transposition_table_mcts.cpp",
+    ],
+    deps = [
+        "//include:nn_headers",
+        "@catch_chess_core//src:engine_core",
+        "@libtorch",
+    ],
+)
+
+cc_binary(
+    name = "chess_engine_nn",
+    srcs = ["main_nn.cpp"],
+    deps = [
+        ":nn_lib",
+        "@cli11",
+    ],
+)

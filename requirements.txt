@@ -1,0 +1,7 @@
+numpy
+python-chess
+torch
+tqdm
+matplotlib
+pandas
+torchsummary

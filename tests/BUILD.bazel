@@ -1,0 +1,34 @@
+load("@rules_cc//cc:defs.bzl", "cc_test")
+load("@rules_python//python:defs.bzl", "py_test")
+
+py_test(
+    name = "nn_encoding",
+    srcs = ["encoding_test.py"],
+    main = "encoding_test.py",
+    deps = [
+        "@pypi//chess",
+        "//src:encoder",
+    ],
+    size = "small",
+)
+
+cc_test(
+    name = "play_test_mcts",
+    srcs = ["play_test_mcts.cpp"],
+    data = ["//:weights/small.pt"],
+    deps = [
+        "//src:nn_lib",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_test(
+    name = "compiler_check",
+    srcs = ["compiler_check.cpp"],
+)
+
+cc_test(
+    name = "libtorch_check",
+    srcs = ["libtorch_sanity_check.cpp"],
+    deps = ["@libtorch"],
+)

@@ -1,0 +1,20 @@
+load("@rules_cc//cc:defs.bzl", "cc_library")
+
+package(default_visibility = ["//visibility:public"])
+
+cc_library(
+    name = "nn_headers",
+    hdrs = [
+        "config.h",
+        "io.h",
+        "mcts.h",
+        "nn.h",
+        "node_pool.h",
+        "transposition_table_mcts.h",
+    ],
+    includes = ["."],
+    deps = [
+        "@catch_chess_core//include:headers",
+        "@libtorch",
+    ],
+)
