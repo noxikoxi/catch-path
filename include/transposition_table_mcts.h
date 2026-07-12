@@ -8,7 +8,7 @@
 struct TTEntry {
     U64 key;
     float position_score;
-    alignas(64) std::array<std::pair<moves::Move, float>, config::MAX_LEGAL_MOVES> move_probabilities;
+    alignas(64) std::array<std::pair<moves::Move, float>, moves::MAX_LEGAL_MOVES> move_probabilities;
     size_t n_moves;
 };
 

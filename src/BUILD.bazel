@@ -63,7 +63,7 @@ cc_library(
         "mcts.cpp",
         "nn.cpp",
         "node_pool.cpp",
-        "transposition_table_mcts.cpp",
+        "transposition_table.cpp",
     ],
     deps = [
         "//include:nn_headers",
@@ -73,8 +73,8 @@ cc_library(
 )
 
 cc_binary(
-    name = "chess_engine_nn",
-    srcs = ["main_nn.cpp"],
+    name = "chess_engine",
+    srcs = ["main.cpp"],
     deps = [
         ":nn_lib",
         "@cli11",

@@ -2,6 +2,7 @@
 #include <torch/script.h>
 #include <iostream>
 #include "nn.h"
+#include "config.h"
 #include "io.h"
 
 namespace nn {
