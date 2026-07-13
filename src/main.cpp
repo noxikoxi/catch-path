@@ -91,7 +91,7 @@ int main(const int argc, char** argv) {
     nn::init_move_encoding_lut();
     nn::init_reverse_lut();
 
-    UCIHandler uci(config::name.c_str(), config::author.c_str(), mcts::mcts_search, nn_reset, hash_option);
+    UCIHandler uci(config::name.c_str(), config::author.c_str(), mcts::mcts_search, nn_reset, hash_option, /*supports_depth=*/false);
     uci.loop();
 
     return 0;
