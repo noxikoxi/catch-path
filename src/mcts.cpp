@@ -3,6 +3,8 @@
 #include "transposition_table_mcts.h"
 #include "search_common.h"
 #include "node_pool.h"
+#include <algorithm>
+#include <vector>
 
 namespace mcts {
     // Node Pool
@@ -94,6 +96,51 @@ namespace mcts {
         return {pv, len};
     }
 
+    // Emit search::multipv UCI "info" lines, ranked by visits. Called during the
+    // search (live GUI updates) and once at the end. nps uses elapsed wall-clock,
+    // not max_time_ms, so it stays correct under "go infinite".
+    void print_info(const int32_t root_idx,
+                    const std::chrono::steady_clock::time_point start_time,
+                    const int cache_hits) {
+        if (!config::verbose) return;
+
+        const auto& root = current_pool->get_node(root_idx);
+        if (root.num_children == 0) return;
+
+        std::vector<int32_t> children;
+        children.reserve(root.num_children);
+        for (U16 i = 0; i < root.num_children; ++i)
+            children.push_back(root.first_child_idx + i);
+        std::sort(children.begin(), children.end(), [](const int32_t a, const int32_t b) {
+            return current_pool->get_node(a).visits > current_pool->get_node(b).visits;
+        });
+
+        const int n = std::clamp(search::multipv, 1, static_cast<int>(root.num_children));
+
+        const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - start_time).count();
+        const U64 nps = elapsed_ms > 0 ? search::nodes * 1000 / elapsed_ms : 0;
+        const int hit_rate = search::nodes > 0 ? static_cast<int>(cache_hits * 100 / search::nodes) : 0;
+
+        for (int i = 0; i < n; ++i) {
+            const int32_t child_idx = children[i];
+            const Node& child = current_pool->get_node(child_idx);
+            // continuation below child; child.move is the +1 ply prepended below
+            const auto [cont, cont_len] = get_pv_string(child_idx);
+
+            std::cout << "info depth " << (cont_len + 1)
+                << " seldepth " << search::max_seldepth
+                << " multipv " << (i + 1)
+                << " nodes " << search::nodes << " nps " << nps
+                << " score cp " << static_cast<int>(-child.get_q() * 100)
+                << " pv " << moves::to_string(child.move, true) << " " << cont
+                << std::endl;
+        }
+
+        std::cout << "info string cache_hit " << cache_hits
+            << " hit_rate " << hit_rate << "%" << std::endl;
+    }
+
     // PUCT (Predictor + Upper Confidence Bound tree search)
     moves::Move mcts_search(const Board &board, [[maybe_unused]] const int max_depth, const int max_time_ms, const moves::Move last_move) {
         search::nodes = 0;
@@ -146,6 +193,9 @@ namespace mcts {
                 root.net_p = 1.0f;
             }
         }
+
+        constexpr auto INFO_INTERVAL = std::chrono::milliseconds(200);
+        auto last_info_time = start_time;
 
         while (!search::stop_search && std::chrono::duration_cast<std::chrono::milliseconds>(
                std::chrono::steady_clock::now() - start_time).count() < max_time_ms) {
@@ -267,27 +317,23 @@ namespace mcts {
             }
 
             search::nodes += batch_size;
+
+            // Throttled live info for GUIs.
+            const auto now = std::chrono::steady_clock::now();
+            if (now - last_info_time >= INFO_INTERVAL) {
+                print_info(root_idx, start_time, cache_hits);
+                last_info_time = now;
+            }
         }
 
         const auto& best_move_node = current_pool->get_node(get_most_visited_node_idx(root_idx));
 
-        if (config::verbose) {
-            const U64 nps = search::nodes * 1000 / max_time_ms;
-            const auto [pv, pv_len] = get_pv_string(root_idx);
-            std::cout << "info depth " << pv_len << " " <<
-                "seldepth " << search::max_seldepth;
-            std::cout << " nodes " << search::nodes << " nps " << nps;
-            std::cout << " score cp " << static_cast<int>(best_move_node.get_q() * -100);
-            std::cout << " pv " << pv << std::endl;
+        print_info(root_idx, start_time, cache_hits);
 
-            std::cout << "info string cache_hit " << cache_hits
-                << " hit_rate " << (cache_hits * 100 / search::nodes) << "%" << std::endl;
-
-            if (config::debug) {
-                nn::Prediction prediction;
-                tt::table.get(board.hash(), prediction);
-                std::cout << prediction << std::endl;
-            }
+        if (config::verbose && config::debug) {
+            nn::Prediction prediction;
+            tt::table.get(board.hash(), prediction);
+            std::cout << prediction << std::endl;
         }
 
         return best_move_node.move;
