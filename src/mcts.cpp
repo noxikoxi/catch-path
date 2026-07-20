@@ -52,6 +52,10 @@ namespace mcts {
     int32_t select_best_child(const int32_t parent_idx, const float c_puct) {
         const auto& parent = current_pool->get_node(parent_idx);
 
+        // Defend against an inconsistent node (children count set but no valid
+        // first_child_idx): descending it would index the pool at -1.
+        if (parent.first_child_idx < 0) return -1;
+
         // low visit count, high probability of a move being good, high position value
         float best_score = -std::numeric_limits<float>::infinity();
         int32_t best_child_idx = -1;
@@ -145,6 +149,10 @@ namespace mcts {
     moves::Move mcts_search(const Board &board, [[maybe_unused]] const int max_depth, const int max_time_ms, const moves::Move last_move) {
         search::nodes = 0;
         search::max_seldepth = 0;
+        // "bench" reaches this via stop_and_join(), which leaves stop_search
+        // true; without resetting it the loop below runs zero iterations and
+        // returns an unsearched move. Idempotent on the "go" path. See negamax.
+        search::stop_search = false;
         int cache_hits = 0;
         const auto start_time = std::chrono::steady_clock::now();
 
@@ -208,7 +216,11 @@ namespace mcts {
 
                 // Selection
                 while (current_pool->get_node(node_idx).num_children > 0) {
-                    node_idx = select_best_child(node_idx, cpuct_lut[std::min(leaf_depths[b], max_cput_d)]);
+                    const int32_t child_idx = select_best_child(node_idx, cpuct_lut[std::min(leaf_depths[b], max_cput_d - 1)]);
+                    // No valid child (e.g. NaN scores): stop here and treat the
+                    // current node as the leaf instead of dereferencing -1.
+                    if (child_idx == -1) break;
+                    node_idx = child_idx;
                     leaf_boards[b].make_move(current_pool->nodes[node_idx].move);
                     ++leaf_depths[b];
                 }

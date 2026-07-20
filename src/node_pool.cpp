@@ -35,6 +35,14 @@ namespace mcts {
         if (const auto num_children = old_pool.nodes[old_idx].num_children; num_children > 0) {
             const auto new_children_start = new_pool.claim_nodes(num_children);
 
+            // Pool full: keep this node a consistent leaf instead of leaving
+            // num_children > 0 with first_child_idx = -1.
+            if (new_children_start == -1) {
+                new_pool.nodes[new_idx].num_children = 0;
+                new_pool.nodes[new_idx].first_child_idx = -1;
+                return;
+            }
+
             // New pointers
             new_pool.nodes[new_idx].first_child_idx = new_children_start;
 
