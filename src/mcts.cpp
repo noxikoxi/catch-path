@@ -100,13 +100,55 @@ namespace mcts {
         return {pv, len};
     }
 
-    // Emit search::multipv UCI "info" lines, ranked by visits. Called during the
-    // search (live GUI updates) and once at the end. nps uses elapsed wall-clock,
-    // not max_time_ms, so it stays correct under "go infinite".
+    std::vector<moves::Move> get_pv_moves(const int32_t node_idx) {
+        std::vector<moves::Move> pv;
+        for (int32_t idx = get_most_visited_node_idx(node_idx);
+             idx != -1 && current_pool->get_node(idx).visits > 0;
+             idx = get_most_visited_node_idx(idx)) {
+            pv.push_back(current_pool->get_node(idx).move);
+        }
+        return pv;
+    }
+
+    // Root children ranked by visits, as statistics for search::on_info.
+    search::SearchInfo make_search_info(const std::vector<int32_t>& ranked_children, const U64 nps,
+                                        const long long elapsed_ms) {
+        U64 total_visits = 0;
+        for (const int32_t idx : ranked_children) total_visits += current_pool->get_node(idx).visits;
+
+        search::SearchInfo info;
+        info.seldepth = search::max_seldepth;
+        info.nodes = search::nodes;
+        info.nps = nps;
+        info.time_ms = static_cast<int>(elapsed_ms);
+        info.root_moves.reserve(ranked_children.size());
+        for (const int32_t idx : ranked_children) {
+            const Node& child = current_pool->get_node(idx);
+            info.root_moves.push_back({
+                child.move,
+                child.visits,
+                total_visits > 0 ? static_cast<float>(child.visits) / static_cast<float>(total_visits) : 0.0f,
+                child.visits > 0 ? -child.get_q() : 0.0f,
+                child.net_p,
+            });
+        }
+
+        const Node& best = current_pool->get_node(ranked_children.front());
+        info.pv = {best.move};
+        for (const auto m : get_pv_moves(ranked_children.front())) info.pv.push_back(m);
+        info.depth = static_cast<int>(info.pv.size());
+        info.score_cp = static_cast<int>(-best.get_q() * 100);
+        return info;
+    }
+
+    // Reports the root to search::on_info when a front end set it; otherwise
+    // emits search::multipv UCI "info" lines, ranked by visits. Called during
+    // the search (live GUI updates) and once at the end. nps uses elapsed
+    // wall-clock, not max_time_ms, so it stays correct under "go infinite".
     void print_info(const int32_t root_idx,
                     const std::chrono::steady_clock::time_point start_time,
                     const int cache_hits) {
-        if (!config::verbose) return;
+        if (!config::verbose && !search::on_info) return;
 
         const auto& root = current_pool->get_node(root_idx);
         if (root.num_children == 0) return;
@@ -119,11 +161,16 @@ namespace mcts {
             return current_pool->get_node(a).visits > current_pool->get_node(b).visits;
         });
 
-        const int n = std::clamp(search::multipv, 1, static_cast<int>(root.num_children));
-
         const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
                 std::chrono::steady_clock::now() - start_time).count();
         const U64 nps = elapsed_ms > 0 ? search::nodes * 1000 / elapsed_ms : 0;
+
+        if (search::on_info) {
+            search::on_info(make_search_info(children, nps, elapsed_ms));
+            return;
+        }
+
+        const int n = std::clamp(search::multipv, 1, static_cast<int>(root.num_children));
         const int hit_rate = search::nodes > 0 ? static_cast<int>(cache_hits * 100 / search::nodes) : 0;
 
         for (int i = 0; i < n; ++i) {
