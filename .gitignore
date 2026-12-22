@@ -53,3 +53,5 @@ eval.pmdx
 src/nn/history.py
 
 .DS_Store
+.claude/
+.agents/

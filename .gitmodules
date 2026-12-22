@@ -1,3 +1,3 @@
 [submodule ".engine_core"]
 	path = .engine_core
-	url = git@github.com:noxikoxi/catch-chess-core.git
+	url = https://github.com/noxikoxi/catch-chess-core.git
