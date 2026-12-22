@@ -1,6 +1,6 @@
 # ♟️ CatchPath (`catch-path`)
 
-An AlphaZero-style **C++23 / LibTorch** chess engine developed as part of a Master's thesis: **Monte Carlo Tree Search (MCTS)** guided by a residual convolutional neural network trained on human games, together with the full Python training pipeline.
+An AlphaZero-style **C++23 / LibTorch** chess engine developed as part of the Master's thesis *"Implementation and Comparative Analysis of Chess Algorithms"*: **Monte Carlo Tree Search (MCTS)** guided by a residual convolutional neural network trained on human games, together with the full Python training pipeline.
 
 > **Note:** This repository is the neural/MCTS research engine from the thesis (maintained as-is). For the stronger, actively developed classical engine, see [`catch-mate`](https://github.com/noxikoxi/catch-mate).
 
